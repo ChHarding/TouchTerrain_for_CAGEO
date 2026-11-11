@@ -201,7 +201,7 @@ window.onload = function () {
     // show link for current DEM source
     let link = "https://developers.google.com/earth-engine/datasets"
     switch(DEM_name){
-        case "USGS/3DEP/10m_collection_collection": link = "https://developers.google.com/earth-engine/datasets/catalog/USGS_3DEP_10m"; break;
+        case "USGS/3DEP/10m_collection": link = "https://developers.google.com/earth-engine/datasets/catalog/USGS_3DEP_10m_collection"; break;
         case "NRCan/CDEM": link = "https://developers.google.com/earth-engine/datasets/catalog/NRCan_CDEM"; break;
         case "AU/GA/AUSTRALIA_5M_DEM": link = "https://developers.google.com/earth-engine/datasets/catalog/AU_GA_AUSTRALIA_5M_DEM"; break;
         case "MERIT/DEM/v1_0_3": link = "https://developers.google.com/earth-engine/datasets/catalog/MERIT_DEM_v1_0_3"; break;
@@ -845,7 +845,7 @@ function SetDEM_name(){
 
     let res = "unknown resolution"
     switch(DEM_name){
-        case "USGS/3DEP/10m_collection_collection": res = "10"; break;
+        case "USGS/3DEP/10m_collection": res = "10"; break;
         case "NRCan/CDEM": res = "20"; break;
         case "AU/GA/AUSTRALIA_5M_DEM": res = "5"; break;
         case "MERIT/DEM/v1_0_3": res= "90"; break;

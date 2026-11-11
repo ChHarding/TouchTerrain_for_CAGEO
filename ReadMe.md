@@ -102,7 +102,7 @@ The JSON config file has the following format:
   - `null`: forces use of only a single core, even for multiple tiles, which is useful when running the multi-tile code in a Debugger.
 
 - `DEM_name`: (resolutions are approximate and strictly true only at the equator!)
-  - USGS/3DEP/10m_collection: 10 m, continental USA only. [link](https://developers.google.com/earth-engine/datasets/catalog/USGS_NED)
+  - USGS/3DEP/10m_collection: 10 m, continental USA only. [link](https://developers.google.com/earth-engine/datasets/catalog/USGS_3DEP_10m_collection)
   - JAXA/ALOS/AW3D30/V3_2: Global: 30 m, worldwide, but has some small "holes". [link](https://developers.google.com/earth-engine/datasets/catalog/JAXA_ALOS_AW3D30_V3_2)
   - USGS/SRTMGL1_003: 30 m, "worldwide", but not very far north (lower quality and older than ALOS!). [link](https://developers.google.com/earth-engine/datasets/catalog/USGS_SRTMGL1_003)
   - MERIT/DEM/v1_0_3: 90 m, worldwide, with less error in low relief areas. [link](https://developers.google.com/earth-engine/datasets/catalog/MERIT_DEM_v1_0_3)

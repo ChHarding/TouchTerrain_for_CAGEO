@@ -1586,7 +1586,7 @@ function SetDEM_name() {
     const _base = 'https://developers.google.com/earth-engine/datasets/catalog/';
     let link;
     switch(DEM_name){
-        case "USGS/3DEP/10m_collection":          link = _base + 'USGS_3DEP_10m'; break;
+        case "USGS/3DEP/10m_collection":          link = _base + 'USGS_3DEP_10m_collection'; break;
         case "USGS/3DEP/1m":                      link = _base + 'USGS_3DEP_1m'; break;
         case "NRCan/CDEM":                         link = _base + 'NRCan_CDEM'; break;
         case "AU/GA/AUSTRALIA_5M_DEM":            link = _base + 'AU_GA_AUSTRALIA_5M_DEM'; break;
