@@ -1329,7 +1329,7 @@ class grid:
                 # fill s[0] with all vertices used (keys of vertex class attribute dict)
                 print("Appending obj triangle indices\n", file=sys.stderr)
                 for vc in vertex.vertex_index_dict:
-                    self.s[0].write(f"v {vc[0]}, {vc[1]}, {vc[2]}\n")
+                    self.s[0].write(f"v {vc[0]} {vc[1]} {vc[2]}\n") # CH removed , between vertices
                 
                 self.s[0].write(self.s[1].getvalue()) # append indices
                 del self.s[1]
