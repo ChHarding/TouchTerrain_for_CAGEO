@@ -666,10 +666,9 @@ window.onload = function () {
                     });
                     const rcBtn = getById('recenter-box-button'); if (rcBtn) rcBtn.disabled = true;
 
-                    // Status message: filename + reprojection note (extent is visible in the coordinate fields)
-                    const reproj = data.reprojected_msg ? `  (${data.reprojected_msg})` : '';
-                    statusDiv.textContent   = '✓ ' + data.filename + reproj;
-                    statusDiv.style.color   = data.reprojected_msg ? '#b8860b' : 'green';  // amber if reprojected
+                    // Status message: filename (extent is visible in the coordinate fields)
+                    statusDiv.textContent   = '✓ ' + data.filename;
+                    statusDiv.style.color   = 'green';
                     statusDiv.style.display = 'block';
                     $('#geotiff_file_name').html(data.filename);
 

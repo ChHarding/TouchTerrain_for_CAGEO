@@ -48,7 +48,7 @@ app = Flask(__name__)
 from touchterrain.common import TouchTerrainEarthEngine # will also init EE
 from touchterrain.common.TouchTerrainEarthEngine import MULTI_BANDS, IMG_COLL_DEMS, HIRES_AOE_DEMS
 from touchterrain.common.Coordinate_system_conv import * # arc to meters conversion
-from touchterrain.common.raster_io import GeoRaster, RasterError, reproject
+from touchterrain.common.raster_io import GeoRaster, RasterError
 
 import logging
 import time
@@ -398,9 +398,6 @@ def upload_geotiff():
             raise ValueError("file has no spatial reference (no georeferencing or CRS information)")
         geotiff_log.debug(f"  source CRS: {src.crs.name}  epsg={src.crs.to_epsg()}")
 
-        reprojected_msg = None   # extra info to send back to client
-        final_raster = src       # the raster that ends up in save_path
-
         # Web Mercator (EPSG:3857 and its aliases) is a projected CRS but its
         # "metres" are distorted by 1/cos(lat) — not true ground metres.
         _is_web_mercator = src.is_web_mercator()
@@ -411,48 +408,24 @@ def upload_geotiff():
         _linear_units_m = src.linear_unit_m()   # metres per unit, None for geographic CRSs
         _is_non_metre = _linear_units_m is not None and abs(_linear_units_m - 1.0) > 0.01  # not close to 1 m/unit
 
+        # The CRS must be in true ground metres, files are NOT reprojected
+        if _is_web_mercator:
+            raise ValueError("the coordinate system must use true ground metres, but this file uses Web Mercator, "
+                             "whose metres are distorted (stretched by 1/cos(latitude)) and not real ground distances. "
+                             "Please reproject it to a meter-based projected coordinate system (e.g. UTM) first.")
+        if src.crs.is_geographic or _is_non_metre:
+            _reason = (f"non-metre units ({_linear_units_m:.4f} m/unit, e.g. feet)" if _is_non_metre
+                       else "a geographic CRS (lat/lon degrees)")
+            raise ValueError(f"the coordinate system must be meter-based, but this file uses {_reason}. "
+                             "Please reproject it to a meter-based projected coordinate system (e.g. UTM) first.")
+
         # bbox in degrees (edges are densified so curved edges are covered)
         minlon, minlat, maxlon, maxlat = src.bounds_wgs84()
-
-        if src.crs.is_geographic or _is_web_mercator or _is_non_metre:
-            # ----------------------------------------------------------------
-            # CRS is not in true ground metres:
-            #   - Geographic (lat/lon degrees)
-            #   - Web Mercator (distorted metres, inflated away from equator)
-            #   - Non-metre units (feet, US survey feet, etc.)
-            # Auto-reproject to the closest UTM zone (WGS84, true metres).
-            # ----------------------------------------------------------------
-            # Pick UTM zone from centre
-            clon = (minlon + maxlon) / 2.0
-            clat = (minlat + maxlat) / 2.0
-            utm_zone, hemi = LatLon_to_UTM((clon, clat))
-            utm_epsg = UTM_zone_to_EPSG_code(utm_zone, hemi)
-
-            reproj_path = save_path.replace('.tif', '_utm.tif')
-            try:
-                final_raster = reproject(src, f'EPSG:{utm_epsg}', reproj_path)
-            except Exception as e:
-                raise ValueError(f"failed to reproject GeoTIFF to UTM: {e}")
-
-            # Swap: engine will use the reprojected file; remove the original
-            try: os.remove(save_path)
-            except OSError: pass
-            os.rename(reproj_path, save_path)
-
-            _reason = ("Web Mercator (distorted metres)" if _is_web_mercator
-                       else f"non-metre units ({_linear_units_m:.4f} m/unit, e.g. feet)" if _is_non_metre
-                       else "geographic CRS (lat/lon degrees)")
-            reprojected_msg = (
-                f"Input CRS is {_reason} — "
-                f"converted to closest UTM zone {utm_zone}{hemi} (EPSG:{utm_epsg})"
-            )
-
-        # else: already in a projected (metric) CRS — accept as-is.
 
         # Sanity-check the geographic bbox
         if not (-180 <= minlon <= 180 and -180 <= maxlon <= 180 and
                 -90  <= minlat <=  90 and -90  <= maxlat <=  90):
-            raise ValueError(f"reprojected bbox out of range: {minlon},{minlat},{maxlon},{maxlat}")
+            raise ValueError(f"bbox out of range: {minlon},{minlat},{maxlon},{maxlat}")
 
     except Exception as e:
         geotiff_log.error(f"  GeoTIFF validation FAILED: {e}")
@@ -461,13 +434,12 @@ def upload_geotiff():
         return Response(json.dumps({"error": str(e)}), status=422, mimetype='application/json')
 
     geotiff_log.info(f"  validation OK  bbox=[{minlat:.5f}N,{minlon:.5f}E → {maxlat:.5f}N,{maxlon:.5f}E]")
-    geotiff_log.info(f"  reprojected_msg: {reprojected_msg}")
     geotiff_log.info(f"  final file_exists={os.path.isfile(save_path)}  size={os.path.getsize(save_path) if os.path.isfile(save_path) else 'N/A'}")
 
-    # Compute the actual pixel resolution of the final (possibly reprojected) file
+    # Compute the actual pixel resolution of the file
     geotiff_res_m = None
     try:
-        _xres, _yres = final_raster.cell_size
+        _xres, _yres = src.cell_size
         geotiff_res_m = round((_xres + _yres) / 2, 2)
         geotiff_log.info(f"  geotiff_res_m: {geotiff_res_m} m")
     except Exception as _res_err:
@@ -480,7 +452,6 @@ def upload_geotiff():
         "minlon": minlon, "minlat": minlat,
         "maxlon": maxlon, "maxlat": maxlat,
         "filename": f.filename,
-        "reprojected_msg": reprojected_msg,   # None if no reprojection was needed
         "geotiff_res_m": geotiff_res_m        # actual pixel size in metres (or null)
     }), status=200, mimetype='application/json')
 
