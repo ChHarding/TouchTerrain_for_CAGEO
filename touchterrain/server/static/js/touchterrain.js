@@ -622,7 +622,7 @@ window.onload = function () {
                         statusDiv.textContent   = 'Error: ' + msg;
                         statusDiv.style.color   = 'red';
                         statusDiv.style.display = 'block';
-                        $('#geotiff_file_name').html('Error: ' + msg);
+                        $('#geotiff_file_name').html('Error: ' + (data.short || msg));
                         return;
                     }
 

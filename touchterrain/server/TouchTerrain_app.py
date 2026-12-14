@@ -333,6 +333,9 @@ def _geotiff_path_from_token(token):
     return os.path.join(TMP_FOLDER, f'uploaded_{token}.tif')
 
 
+class InvalidCRSError(ValueError):
+    """Uploaded GeoTIFF has a coordinate system that is not (true) meter-based."""
+
 @app.route('/upload_geotiff', methods=['POST'])
 def upload_geotiff():
     """Validate and store an uploaded GeoTIFF; return its bbox and a token."""
@@ -410,14 +413,14 @@ def upload_geotiff():
 
         # The CRS must be in true ground metres, files are NOT reprojected
         if _is_web_mercator:
-            raise ValueError("the coordinate system must use true ground metres, but this file uses Web Mercator, "
-                             "whose metres are distorted (stretched by 1/cos(latitude)) and not real ground distances. "
-                             "Please reproject it to a meter-based projected coordinate system (e.g. UTM) first.")
+            raise InvalidCRSError("the coordinate system must use true ground metres, but this file uses Web Mercator, "
+                                  "whose metres are distorted (stretched by 1/cos(latitude)) and not real ground distances. "
+                                  "Please reproject it to a meter-based projected coordinate system (e.g. UTM) first.")
         if src.crs.is_geographic or _is_non_metre:
             _reason = (f"non-metre units ({_linear_units_m:.4f} m/unit, e.g. feet)" if _is_non_metre
                        else "a geographic CRS (lat/lon degrees)")
-            raise ValueError(f"the coordinate system must be meter-based, but this file uses {_reason}. "
-                             "Please reproject it to a meter-based projected coordinate system (e.g. UTM) first.")
+            raise InvalidCRSError(f"the coordinate system must be meter-based, but this file uses {_reason}. "
+                                  "Please reproject it to a meter-based projected coordinate system (e.g. UTM) first.")
 
         # bbox in degrees (edges are densified so curved edges are covered)
         minlon, minlat, maxlon, maxlat = src.bounds_wgs84()
@@ -431,7 +434,9 @@ def upload_geotiff():
         geotiff_log.error(f"  GeoTIFF validation FAILED: {e}")
         try: os.remove(save_path)
         except OSError: pass
-        return Response(json.dumps({"error": str(e)}), status=422, mimetype='application/json')
+        # "short" is what the file input field shows, "error" is the longer explanation below it
+        return Response(json.dumps({"error": str(e), "short": "invalid coordinate system" if isinstance(e, InvalidCRSError) else None}),
+                        status=422, mimetype='application/json')
 
     geotiff_log.info(f"  validation OK  bbox=[{minlat:.5f}N,{minlon:.5f}E → {maxlat:.5f}N,{maxlon:.5f}E]")
     geotiff_log.info(f"  final file_exists={os.path.isfile(save_path)}  size={os.path.getsize(save_path) if os.path.isfile(save_path) else 'N/A'}")
