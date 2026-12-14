@@ -4,13 +4,13 @@ Chris Harding (charding@iastate.edu)
 
 This guide is meant for TouchTerrain users who want to:
 
-  1) Run the standalone version of TouchTerrain in a colab or binder jupyter notebook and
+  1) Run the standalone version of TouchTerrain in a colab jupyter notebook and
   2) Use it with __online__ elevation data (via Google Earth Engine) instead of only with local geotiff files
 
 <div>
 
 #### Rationale
-- Using the colab badge [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](http://colab.research.google.com/github/ChHarding/TouchTerrain_for_CAGEO/blob/master/TouchTerrain_jupyter_starters_colab.ipynb) or the binder badge [![Binder](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/ChHarding/TouchTerrain_for_CAGEO/HEAD?labpath=TouchTerrain_jupyter_starters_binder.ipynb) will eventually show you a notebook (TouchTerrain_jupyter_starters_binder.ipynb) inside a browser.
+- Using the colab badge [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](http://colab.research.google.com/github/ChHarding/TouchTerrain_for_CAGEO/blob/master/TouchTerrain_jupyter_starters_colab.ipynb) will eventually show you a notebook (TouchTerrain_jupyter_starters_colab.ipynb) inside a browser.
 - When running the cell `ee.Authenticate()` in this notebook, you will be required to generate and paste in a token (code) that connects your notebook code with a EarthEngine dev account
   
   
