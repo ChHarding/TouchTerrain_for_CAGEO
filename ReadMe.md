@@ -23,7 +23,7 @@ For most users, the web app version will most likely meet their requirements. Io
 
 Standalone mode offers a different approach to processing than the web app. Standalone mode uses Python code, either `TouchTerrain_standalone.py` or a Jupyter notebook to define processing parameters in code and then processes a local DEM raster file or online DEM data from Earth Engine (google account required to authenticate). After processing the resulting zip file is stored locally. A few aspect of TouchTerrain are only exposed via the stand alone version. It also offers a way around around server processing quotas, that make it impossible to create some very large (> ~150 Mb) 3D models as all he processing is done locally (some Google Earth Engine imposed limitations still apply, see Appendix). 
 
-Although a pip `setup.py` file (and `requirements.txt`) are provided, note that it can be non-trivial to get all the required Python libraries to install locally, especially those that are wrappers around C/C++, such as GDAL. It may therefore be easier to run Touchterrain inside a docker container (see [touchterrain_jupyter docker container](https://github.com/ChHarding/TouchTerrain_jupyter_docker)) or to use a jupyter notebook on Colab or Binder (see below).
+Although a pip `setup.py` file (and `requirements.txt`) are provided, note that it can be non-trivial to get all the required Python libraries to install locally, especially those that are wrappers around C/C++. It may therefore be easier to run Touchterrain inside a docker container (see [touchterrain_jupyter docker container](https://github.com/ChHarding/TouchTerrain_jupyter_docker)) or to use a jupyter notebook on Colab or Binder (see below). Note that GDAL is no longer needed: GeoTIFFs are read, clipped and reprojected with tifffile, pyproj and shapely (see `touchterrain/common/raster_io.py`).
 
 
 ### TouchTerrain_standalone.py
@@ -152,8 +152,7 @@ The JSON config file has the following format:
 
 - `importedDEM`: (default: `null`). If `null` a geotiff is fetched from Earth Engine as detailed above. If it is set to a filename, this file is used as DEM. In this case, DEM_name, bllat, bllon, trlat and trlon are ignored, but all other parameters are still used.
  
-  - You can test this with pyramid.tif (in the stuff folder) which has an elevation of 0 to 255, so probably will need a z-scale of 0.5 on a width of 100 mm. Any GDAL raster file format
- (http://www.gdal.org/frmt_various.html) should be readable. 
+  - You can test this with pyramid.tif (in the stuff folder) which has an elevation of 0 to 255, so probably will need a z-scale of 0.5 on a width of 100 mm.   Only GeoTIFF files (single band is used, north-up, CRS identified by an EPSG code) are supported as local rasters.
     - Set printres to -1 to prevent downsampling and instead use the file's intrinsic resolution. Non-georef'ed rasters (i.e., regular images) are assumed to have a "real-world" cell size of 1.
     - The file can contain cells that are officially undefined. These undefined cells will be omitted in the STL/OBJ file, allowing you to create 3D prints with "organic" boundaries instead of rectangular ones. Unrealistically low or high elevations (e.g. -9999999) will be treated as undefined.
 
@@ -243,7 +242,6 @@ The config.py file inside the server folder contains server specific config sett
 - `MAX_CELLS`: if the raster has more cells than this number, tempfiles are used instead of memory during the later stages of processing. This is slower but less memory intensive than assembling the entire zip file in memory alone.
 - `MAX_CELLS_PERMITED`: if the number of cells is bigger than this number, processing is not started. This help to prevents jobs that are so big that the server would start thrashing. It is, however, just a heuristic. Recommended practice is to start a job and see if virtual memory (swapspace) is used and to lower `MAX_CELLS_PERMITED` until this does not happen.
 - `GOOGLE_ANALYTICS_TRACKING_ID` is the Google Analytics tracking id that gets inlined into index.html. By default it's our GA id, so be sure to change this to yours or set it to `UA-XXXXXXXX` to disable tracking.
-- `PROJ_DIR`: (default: None). Workaround for a OSgeo/GDAL problem with projecting points. This will only matter if you a) run standalone and b) use the GPX path option. Will set the path to a folder that must contain the `proj.db` database that the point projection needs and store it in an environment variable (`PROJ`).  In some installations, `PROJ` points to a folder that doesn’t contain `proj.db`, so use this override to current this issue.
 
 The `touchterrain/common` directory contains files used by both, the standalone and server versions.
 

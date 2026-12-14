@@ -4,6 +4,7 @@
 """
 import time 
 import math
+import pyproj
 
 def plotLineHigh(x0,y0,x1,y1,height,npim,pathedPoints,xOffset,yOffset): 
     """ Draw a line in the npim array using using Bresenham's line algorithm as shown here: https://en.wikipedia.org/wiki/Bresenham%27s_line_algorithm. This function is for lines where y increases. 
@@ -183,8 +184,8 @@ def addGPXToModel(pr,npim,dem,importedGPX,gpxPathHeight,gpxPixelsBetweenPoints,g
     Args:
         pr (function): reference to the logging function
         npim (2d numpy array): The numpy array containing elevation data for points on the 3D terrain map
-        dem (GDAL raster dataset): The GDAL raster dataset is needed since it contains the projection used by
-                                   the elevation data
+        dem (GeoRaster): The raster (see raster_io.py) is needed since it contains the projection and geotransform
+                         used by the elevation data
         importedGPX (list): List of strings which reference the file paths for GPX tracks.
         gpxPathHeightHeight (int): height offset, in meters, from the terrain elevation to denote a GPX track.
                                    Negative numbers are ok.
@@ -205,40 +206,6 @@ def addGPXToModel(pr,npim,dem,importedGPX,gpxPathHeight,gpxPixelsBetweenPoints,g
 
     """
     import xml.etree.ElementTree as ET
-
-    # check if we have to explicitly override the PROJ_LIB folder so osr has access to
-    # the projection database proj.db. Otherwise  source.ImportFromEPSG(4326) (setting up WGS84)
-    # won't work and you'll get this:
-    # ERROR 1: PROJ: proj_create_from_database: Cannot find proj.db
-    # ERROR 1: PROJ: proj_create: unrecognized format / unknown name
-    # ERROR 6: Cannot find coordinate operations from `' to `PROJCRS["WGS 84 / .... (your DEM SRS which did work b/c it used a different call ...)
-    # however this is just printed out somewhere (stderr?) and doesn't generate an exception! (Super helpful ...)
-
-    # Confusingly, what really bombs is transform.TransformPoint(gpx_lat, gpx_lon) later, when
-    # it can't transform into the non-existing target SRS and, even more "helpfully" then complains
-    # about a missing signature for the underlying C++ method:
-    #   NotImplementedError: Wrong number or type of arguments for overloaded function 'CoordinateTransformation_TransformPoint'.
-    #   Wrong number or type of arguments for overloaded function 'CoordinateTransformation_TransformPoint'.
-    #       Possible C/C++ prototypes are:
-    #       OSRCoordinateTransformationShadow::TransformPoint(double [3])
-    #       OSRCoordinateTransformationShadow::TransformPoint(double [4])
-    #       OSRCoordinateTransformationShadow::TransformPoint(double [3],double,double,double)
-    #       OSRCoordinateTransformationShadow::TransformPoint(double [4],double,double,double,double)
-    # In my case (Win10) the proj folder had been installed but the PROJ_LIB env var didn't point to it for some reason.
-    # If this happens to you, figure out which folder proj.db is in (for me it's anaconda3\Lib\site-packages\osgeo\data\proj) and
-    # put it into common/config.py under PROJ_DIR
-
-    from touchterrain.common import config # non-server config settings
-    if config.PROJ_DIR != None: # we got an override setting!
-        import os
-        os.environ['PROJ_LIB'] = config.PROJ_DIR
-        print("PROJ_LIB OSGEO projection folder was set to", os.environ['PROJ_LIB'])
-
-    # Later versions of osr may be bundled into osgeo so check there as well.
-    try:
-        import osr
-    except ImportError as err:
-        from osgeo import osr
     import time
     import math
 
@@ -246,13 +213,9 @@ def addGPXToModel(pr,npim,dem,importedGPX,gpxPathHeight,gpxPixelsBetweenPoints,g
     pathedPoints = {}
 
     # Parse GPX file(s)
-    ulx, xres, xskew, uly, yskew, yres  = dem.GetGeoTransform()
-    target = osr.SpatialReference()
-    t_res = target.ImportFromWkt(dem.GetProjection()) # return of 0 => OK
-    if t_res != 0: assert False, "addGPXToMode(): target.ImportFromWkt() returned error" + str(t_res)
-    source = osr.SpatialReference()
-    s_res = source.ImportFromEPSG(4326) # This is WGS84, return of 0 => OK
-    if s_res != 0: assert False, "addGPXToMode(): source.ImportFromEPSG(4326) returned error" + str(s_res)
+    ulx, xres, xskew, uly, yskew, yres  = dem.transform
+    assert dem.crs is not None, "addGPXToModel(): the DEM has no projection, so GPX points cannot be placed on it"
+    transform = pyproj.Transformer.from_crs("EPSG:4326", dem.crs, always_xy=True) # WGS84 lon/lat -> DEM x/y
 
     for gpxFile in importedGPX:
         pr(f"process gpx file: {gpxFile}")
@@ -276,15 +239,23 @@ def addGPXToModel(pr,npim,dem,importedGPX,gpxPathHeight,gpxPixelsBetweenPoints,g
 
             for trkpt in trk:
                 count = count + 1
-                gpx_lat = float(trkpt.attrib['lat'])
-                gpx_lon = float(trkpt.attrib['lon'])
-                #pr("  Process GPX Point: Lat: {0} Lon: {1}:".format( gpx_lat, gpx_lon ) )
+                try:
+                    gpx_lat = float(trkpt.attrib['lat'])
+                    gpx_lon = float(trkpt.attrib['lon'])
+                    if not (-90 <= gpx_lat <= 90 and -180 <= gpx_lon <= 180): # also False for NaN
+                        raise ValueError("lat/lon out of range")
+                    #pr("  Process GPX Point: Lat: {0} Lon: {1}:".format( gpx_lat, gpx_lon ) )
 
-                transform = osr.CoordinateTransformation(source,target )
-                projectedPoints = transform.TransformPoint(gpx_lat, gpx_lon)
+                    projected_x, projected_y = transform.transform(gpx_lon, gpx_lat)
+                    if not (math.isfinite(projected_x) and math.isfinite(projected_y)): # pyproj returns inf for points it can't project
+                        raise ValueError("point cannot be projected into the DEM's projection")
 
-                rasterX = int( (projectedPoints[1] - uly) / yres )
-                rasterY = int( (projectedPoints[0] - ulx) / xres )
+                    rasterX = int( (projected_y - uly) / yres )
+                    rasterY = int( (projected_x - ulx) / xres )
+                except (KeyError, ValueError, OverflowError, pyproj.exceptions.ProjError) as e:
+                    pr(f"Warning: ignoring bad GPX point #{count} in {gpxFile} ({dict(trkpt.attrib)}): {e}")
+                    lastPoint = None # don't draw a line across the bad point
+                    continue
 
                 # Only process this point if it's in the bounds
                 if rasterX >= 0 and rasterX < npim.shape[0] and rasterY >=0 and rasterY < npim.shape[1]:

@@ -41,6 +41,7 @@ if DEV_MODE:
 import touchterrain.common
 from touchterrain.common.grid_tesselate import grid      # my own grid class, creates a mesh from DEM raster
 from touchterrain.common.Coordinate_system_conv import * # arc to meters conversion
+from touchterrain.common.raster_io import GeoRaster, clip_to_polygon # reading/clipping geotiffs
 from touchterrain.common.utils import save_tile_as_image, clean_up_diags, fillHoles, add_to_stl_list, k3d_render_to_html, dilate_array, plot_DEM_histogram
 if DEV_MODE:
     sys.path = oldsp # back to old sys.path
@@ -54,15 +55,6 @@ from PIL import Image
 numpy.set_printoptions(linewidth=300)
 numpy.set_printoptions(precision=1)
 
-
-# for reading/writing geotiffs
-# Later versions of gdal may be bundled into osgeo so check there as well.
-try:
-    import gdal
-except ImportError as err:
-    from osgeo import gdal
-
-import osgeo.osr as osr  # projection stuff
 
 import time
 import random
@@ -1133,28 +1125,26 @@ def get_zipped_tiles(DEM_name=None, trlat=None, trlon=None, bllat=None, bllon=No
         with open(GEE_dem_filename, "wb+") as out:
             out.write(str_data)
 
-        # use GDAL to get cell size and undef value of geotiff
-        dem = gdal.Open(GEE_dem_filename)
-        ras_x_sz = dem.RasterXSize # number of pixels in x
-        ras_y_sz = dem.RasterYSize
-        band = dem.GetRasterBand(1)
-        dem_undef_val = band.GetNoDataValue()
-        geo_transform = dem.GetGeoTransform()
+        # read the geotiff to get cell size and undef value
+        dem = GeoRaster.open(GEE_dem_filename)
+        ras_x_sz = dem.width # number of pixels in x
+        ras_y_sz = dem.height
+        dem_undef_val = dem.nodata
+        geo_transform = dem.transform
         GEE_cell_size_m =  (geo_transform[1], geo_transform[5])
 
-        # if we requested the true resolution of the source with -1, use the cellsize of the gdal/GEE geotiff
+        # if we requested the true resolution of the source with -1, use the cellsize of the GEE geotiff
         if cell_size_m <= 0:
             cell_size_m = geo_transform[1]
 
         pr(" geotiff size:", len(str_data) / 1048576.0, "Mb")
         pr(" cell size", cell_size_m, "m, upper left corner (x/y): ", geo_transform[0], geo_transform[3])
 
-        if fileformat == "GeoTiff": # for Geotiff output, we don't need to make a numpy array, etc, just close the GDAL dem so we can move it into the zip later
-            dem = None #  Python GDAL's way of closing/freeing the raster
-            del band
+        if fileformat == "GeoTiff": # for Geotiff output, we don't need to make a numpy array, etc, just free the dem so we can move the file into the zip later
+            dem = None
 
         else:  # mesh file export
-            assert abs(geo_transform[1]) == abs(geo_transform[5]), "Error: raster cells are not square!" # abs() b/c one can be just the negative of the other in GDAL's geotranform matrix
+            assert abs(geo_transform[1]) == abs(geo_transform[5]), "Error: raster cells are not square!" # abs() b/c one can be just the negative of the other in a geotranform matrix
 
             # typically, EE does not use proper undefined values in the geotiffs it serves, but just in case ...
             if dem_undef_val != None:
@@ -1166,8 +1156,8 @@ def get_zipped_tiles(DEM_name=None, trlat=None, trlon=None, bllat=None, bllon=No
 
             # although STL can only use 32-bit floats, we need to use 64 bit floats
             # for calculations, otherwise we get non-manifold vertices!
-            npim = band.ReadAsArray().astype(numpy.float64)
-            #npim = band.ReadAsArray().astype(numpy.longdouble)
+            npim = dem.array.astype(numpy.float64)
+            #npim = dem.array.astype(numpy.longdouble)
             #print(npim, npim.shape, npim.dtype, numpy.nanmin(npim), numpy.nanmax(npim)) #DEBUG
 
             # Do a quick check if all the values are the same, which happens if we didn't get
@@ -1264,12 +1254,11 @@ def get_zipped_tiles(DEM_name=None, trlat=None, trlon=None, bllat=None, bllon=No
             clipped_geotiff = os.path.join(folder, "clipped_" + filename)
 
             try:
-                gdal.Warp(clipped_geotiff, importedDEM,
-                    format='GTiff',
-                    warpOptions=['CUTLINE_ALL_TOUCHED=TRUE'],
-                    cutlineDSName=poly_file,
-                    cropToCutline=True,
-                    dstNodata=-32768)
+                with open(poly_file, "r") as pf:
+                    clip_coords, clip_msg = get_KML_poly_geometry(pf.read())
+                if clip_coords is None:
+                    raise ValueError(clip_msg)
+                clip_to_polygon(GeoRaster.open(importedDEM), clip_coords, clipped_geotiff, out_nodata=-32768)
             except Exception as e:
                 pr("clipping", importedDEM, "with", poly_file, "failed, using unclipped geotiff. ", e)
             else:
@@ -1277,21 +1266,18 @@ def get_zipped_tiles(DEM_name=None, trlat=None, trlon=None, bllat=None, bllon=No
                 importedDEM = clipped_geotiff
 
         # Make numpy array from imported geotiff
-        dem = gdal.Open(importedDEM)
-        band = dem.GetRasterBand(1)
-        npim = band.ReadAsArray().astype(numpy.float64) # top elevation values
+        dem = GeoRaster.open(importedDEM)
+        npim = dem.array.astype(numpy.float64) # top elevation values
 
         # Read in offset mask file (Anson's stuff ...)
         if offset_masks_lower is not None:
-            offset_dem = gdal.Open(offset_masks_lower[0][0])
-            offset_band = offset_dem.GetRasterBand(1)
-            offset_npim.append(offset_band.ReadAsArray().astype(numpy.float64))
-            del offset_band
+            offset_dem = GeoRaster.open(offset_masks_lower[0][0])
+            offset_npim.append(offset_dem.array.astype(numpy.float64))
             offset_dem = None
 
-        # get the GDAL cell size in x (width), assumes cells are square!
-        tf = dem.GetGeoTransform()  # In a north up image, padfTransform[1] is the pixel width, and padfTransform[5] is the pixel height
-        # The upper left corner of the upper left pixel is at position (padfTransform[0],padfTransform[3]).
+        # get the cell size in x (width), assumes cells are square!
+        tf = dem.transform  # In a north up image, tf[1] is the pixel width, and tf[5] is the pixel height
+        # The upper left corner of the upper left pixel is at position (tf[0],tf[3]).
         pw,ph = abs(tf[1]), abs(tf[5])
         if pw != ph:
             logger.warning("Warning: raster cells are not square (" + str(pw) + "x" + str(ph) + ") , using" + str(pw))
@@ -1300,65 +1286,45 @@ def get_zipped_tiles(DEM_name=None, trlat=None, trlon=None, bllat=None, bllon=No
         pr("source raster cells size", cell_size_m, "m ", npim.shape)
         geo_transform = tf
 
-        def get_GDAL_projection_and_datum(raster):
-            ''' from a valid GDAL raster, get the projection and datum as strings
-            returns: projection, datum
-            '''
-            #local function b/c I need to do this for top and possible bottom raster
-            spatial_ref = raster.GetProjection()
-
-            # Create an OSR SpatialReference object from the spatial reference string
-            sr = osr.SpatialReference()
-            sr.ImportFromWkt(spatial_ref)
-
-            # Get the projection information (projection name)
-            projection = sr.GetAttrValue("PROJECTION")
-
-            # Get the datum information (datum name)
-            datum = sr.GetAttrValue("DATUM")
-
-            return projection, datum
-
-        proj_str, datum_str = get_GDAL_projection_and_datum(dem)
+        proj_str, datum_str = dem.projection_and_datum()
         crs_str = proj_str # for local rasters, we use the projection string
 
-        # if we have a GDAL undefined value, set all cells with that value to NaN
-        dem_undef_val = band.GetNoDataValue()
+        # if we have an undefined value, set all cells with that value to NaN
+        dem_undef_val = dem.nodata
         pr("undefined DEM value:", dem_undef_val)
-        if dem_undef_val != None:  # None means the raster is not a geotiff, so no undef values
-            undef_cells = numpy.isclose(npim, dem_undef_val) # bool with cells that are close to the GDAL undef value
-            npim = numpy.where(undef_cells, numpy.nan, npim) # replace GDAL undef values with nan
+        if dem_undef_val != None:  # None means the raster has no undef values
+            undef_cells = numpy.isclose(npim, dem_undef_val) # bool with cells that are close to the undef value
+            npim = numpy.where(undef_cells, numpy.nan, npim) # replace undef values with nan
 
 
         # for a bottom raster or a thickness raster, check that it matches the top raster
         if bottom_elevation != None or top_thickness != None:
             if bottom_elevation != None:
-                ras = gdal.Open(bottom_elevation) # using ras here b/c it can be one of two rasters
+                ras = GeoRaster.open(bottom_elevation) # using ras here b/c it can be one of two rasters
             else:
-                ras = gdal.Open(top_thickness)
-            ras_band = ras.GetRasterBand(1)
-            ras_npim = ras_band.ReadAsArray().astype(numpy.float64) # bottom elevation or thickness values as numpy array
-            ras_tf = ras.GetGeoTransform()
+                ras = GeoRaster.open(top_thickness)
+            ras_npim = ras.array.astype(numpy.float64) # bottom elevation or thickness values as numpy array
+            ras_tf = ras.transform
             ras_pw, ras_ph = abs(ras_tf[1]), abs(ras_tf[5]) # pixel width and height
             if ras_pw != pw or ras_ph != ph:
                 logger.warning("Warning: bottom_elevation or top_thickness raster cells are not square (" + str(ras_pw) + "x" + str(ras_ph) + ") , using" + str(ras_pw))
             ras_cell_size_m = ras_pw
 
-            if dem.RasterXSize != ras.RasterXSize or dem.RasterYSize != ras.RasterYSize:
-                assert False, f"Error: bottom_elevation or top_thickness raster sizes ({ras.RasterXSize} x {ras.RasterYSize}) does not match (top) DEM size ({dem.RasterXSize} x {dem.RasterYSize})"
+            if dem.width != ras.width or dem.height != ras.height:
+                assert False, f"Error: bottom_elevation or top_thickness raster sizes ({ras.width} x {ras.height}) does not match (top) DEM size ({dem.width} x {dem.height})"
 
             if ras_cell_size_m != cell_size_m: # do bottom/thickness cells match top cells?
                 assert False, f"Error: bottom_elevation or top_thickness raster cell size ({ras_cell_size_m}) does not match (top) DEM cell size ({cell_size_m})"
 
             # get and compare projection and datum
-            ras_proj_str, ras_datum_str = get_GDAL_projection_and_datum(ras)
+            ras_proj_str, ras_datum_str = ras.projection_and_datum()
             if ras_proj_str != proj_str or ras_datum_str != datum_str:
                 assert False, f"Error: bottom_elevation or top_thickness raster projection ({ras_proj_str}) or datum ({ras_datum_str}) does not match (top) DEM projection ({proj_str}) or datum ({datum_str})"
 
             # get undef value and write it into the numpy array
-            ras_undef_val = ras_band.GetNoDataValue()
+            ras_undef_val = ras.nodata
             pr("undefined bottom elevation or thickness value:", ras_undef_val)
-            if ras_undef_val != None:  # None means the raster is not a geotiff so we don't support undef values
+            if ras_undef_val != None:  # None means the raster has no undef values
                 undef_cells = numpy.isclose(ras_npim, ras_undef_val) # bool with cells that are close to the undef value
                 ras_npim = numpy.where(undef_cells, numpy.nan, ras_npim) # replace undef values with nan
 
@@ -1371,9 +1337,8 @@ def get_zipped_tiles(DEM_name=None, trlat=None, trlon=None, bllat=None, bllon=No
                 # Pretend we have a bottom elevation raster of that name so all further checks for bottom will work
                 bottom_elevation = top_thickness
 
-            # close/delete the GDAL raster and band here, b/c I only need the numpy array from now on (and meta data has been stored)
-            ras = None # close the GDAL raster on disk
-            del ras_band
+            # free the raster here, b/c I only need the numpy array from now on (and meta data has been stored)
+            ras = None
 
 
         # Print out some info about the raster
@@ -1895,10 +1860,9 @@ def get_zipped_tiles(DEM_name=None, trlat=None, trlon=None, bllat=None, bllon=No
 
         pr("\ntotal size for all tiles:", round(total_size, 1), "Mb")
 
-        # delete all the GDAL geotiff stuff
+        # delete the geotiff raster
         del npim
-        del band
-        dem = None #  Python GDAL's way of closing/freeing the raster, needed to be able to delete the inital geotiff
+        dem = None # needed to be able to delete the inital geotiff
 
         # clean up data for offset_masks
         if offset_masks_lower is not None:

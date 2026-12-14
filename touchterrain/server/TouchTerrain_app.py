@@ -48,6 +48,7 @@ app = Flask(__name__)
 from touchterrain.common import TouchTerrainEarthEngine # will also init EE
 from touchterrain.common.TouchTerrainEarthEngine import MULTI_BANDS, IMG_COLL_DEMS, HIRES_AOE_DEMS
 from touchterrain.common.Coordinate_system_conv import * # arc to meters conversion
+from touchterrain.common.raster_io import GeoRaster, RasterError, reproject
 
 import logging
 import time
@@ -335,9 +336,7 @@ def _geotiff_path_from_token(token):
 @app.route('/upload_geotiff', methods=['POST'])
 def upload_geotiff():
     """Validate and store an uploaded GeoTIFF; return its bbox and a token."""
-    from osgeo import gdal, osr
     import secrets
-    gdal.UseExceptions()
 
     geotiff_log.info("--- /upload_geotiff called ---")
     geotiff_log.debug(f"  request.files keys: {list(request.files.keys())}")
@@ -387,63 +386,35 @@ def upload_geotiff():
                         status=413, mimetype='application/json')
     geotiff_log.info(f"  streamed to disk: {total_bytes} bytes  file_exists={os.path.isfile(save_path)}")
 
-    # --- GDAL validation ---
+    # --- GeoTIFF validation ---
     try:
-        ds = gdal.Open(save_path, gdal.GA_ReadOnly)
-        if ds is None:
-            raise ValueError("GDAL could not open file")
+        try:
+            src = GeoRaster.open(save_path)
+        except RasterError as e:
+            raise ValueError(f"could not read GeoTIFF: {e}")
 
-        # Must have at least one raster band
-        if ds.RasterCount < 1:
-            raise ValueError("no raster bands found")
-
-        # Must have a valid geotransform (not the default 0,1,0,0,0,1)
-        gt = ds.GetGeoTransform()
-        if gt == (0.0, 1.0, 0.0, 0.0, 0.0, 1.0):
-            raise ValueError("file has no spatial reference (default geotransform)")
-
-        # Parse the CRS
-        srs_wkt = ds.GetProjection()
-        src_srs = osr.SpatialReference()
-        if srs_wkt:
-            src_srs.ImportFromWkt(srs_wkt)
-            # GDAL 3.x uses authority-conformant axis order by default (lat-first for
-            # EPSG:4326).  Force traditional GIS order (x=lon/easting, y=lat/northing)
-            # to match how GDAL stores raster data in the GeoTransform.
-            src_srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
-            geotiff_log.debug(f"  source CRS: {src_srs.GetName()}  auth={src_srs.GetAuthorityName(None)}:{src_srs.GetAuthorityCode(None)}")
-        else:
-            raise ValueError("file has no CRS / projection information")
-
-        # Compute the four corners in projected/native space
-        width  = ds.RasterXSize
-        height = ds.RasterYSize
-        ulx = gt[0]
-        uly = gt[3]
-        lrx = gt[0] + width  * gt[1] + height * gt[2]
-        lry = gt[3] + width  * gt[4] + height * gt[5]
-
-        # Build a WGS84 target SRS for bbox computation
-        wgs84 = osr.SpatialReference()
-        wgs84.ImportFromEPSG(4326)
-        wgs84.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+        # Must have a valid geotransform and CRS (a plain TIFF gets the default geotransform and no CRS)
+        if not src.georeferenced:
+            raise ValueError("file has no spatial reference (no georeferencing or CRS information)")
+        geotiff_log.debug(f"  source CRS: {src.crs.name}  epsg={src.crs.to_epsg()}")
 
         reprojected_msg = None   # extra info to send back to client
+        final_raster = src       # the raster that ends up in save_path
 
         # Web Mercator (EPSG:3857 and its aliases) is a projected CRS but its
         # "metres" are distorted by 1/cos(lat) — not true ground metres.
-        _web_mercator_authorities = {('EPSG', '3857'), ('EPSG', '900913'),
-                                     ('EPSG', '102100'), ('EPSG', '102113')}
-        _is_web_mercator = (src_srs.GetAuthorityName(None),
-                            src_srs.GetAuthorityCode(None)) in _web_mercator_authorities
+        _is_web_mercator = src.is_web_mercator()
 
         # Non-metre linear units (feet, US survey feet, etc.) — common in US
-        # State Plane and some feet-based UTM variants.  GetLinearUnits() returns
+        # State Plane and some feet-based UTM variants.  linear_unit_m() returns
         # the metres-per-unit conversion factor; 1.0 = metres, ~0.3048 = feet.
-        _linear_units_m = src_srs.GetLinearUnits()   # metres per unit
-        _is_non_metre = abs(_linear_units_m - 1.0) > 0.01  # not close to 1 m/unit
+        _linear_units_m = src.linear_unit_m()   # metres per unit, None for geographic CRSs
+        _is_non_metre = _linear_units_m is not None and abs(_linear_units_m - 1.0) > 0.01  # not close to 1 m/unit
 
-        if (src_srs.IsGeographic() and not src_srs.IsProjected()) or _is_web_mercator or _is_non_metre:
+        # bbox in degrees (edges are densified so curved edges are covered)
+        minlon, minlat, maxlon, maxlat = src.bounds_wgs84()
+
+        if src.crs.is_geographic or _is_web_mercator or _is_non_metre:
             # ----------------------------------------------------------------
             # CRS is not in true ground metres:
             #   - Geographic (lat/lon degrees)
@@ -451,32 +422,17 @@ def upload_geotiff():
             #   - Non-metre units (feet, US survey feet, etc.)
             # Auto-reproject to the closest UTM zone (WGS84, true metres).
             # ----------------------------------------------------------------
-            # First get bbox in degrees (corners are already in degrees)
-            ct_geo = osr.CoordinateTransformation(src_srs, wgs84)
-            ul_geo = ct_geo.TransformPoint(ulx, uly)
-            lr_geo = ct_geo.TransformPoint(lrx, lry)
-            minlon = min(ul_geo[0], lr_geo[0])
-            maxlon = max(ul_geo[0], lr_geo[0])
-            minlat = min(ul_geo[1], lr_geo[1])
-            maxlat = max(ul_geo[1], lr_geo[1])
-
             # Pick UTM zone from centre
             clon = (minlon + maxlon) / 2.0
             clat = (minlat + maxlat) / 2.0
             utm_zone, hemi = LatLon_to_UTM((clon, clat))
             utm_epsg = UTM_zone_to_EPSG_code(utm_zone, hemi)
 
-            ds = None  # close before warp
             reproj_path = save_path.replace('.tif', '_utm.tif')
-            warp_result = gdal.Warp(
-                reproj_path, save_path,
-                format='GTiff',
-                dstSRS=f'EPSG:{utm_epsg}',
-                resampleAlg=gdal.GRA_Bilinear
-            )
-            if warp_result is None:
-                raise ValueError("failed to reproject geographic GeoTIFF to UTM")
-            warp_result = None  # flush/close
+            try:
+                final_raster = reproject(src, f'EPSG:{utm_epsg}', reproj_path)
+            except Exception as e:
+                raise ValueError(f"failed to reproject GeoTIFF to UTM: {e}")
 
             # Swap: engine will use the reprojected file; remove the original
             try: os.remove(save_path)
@@ -491,20 +447,7 @@ def upload_geotiff():
                 f"converted to closest UTM zone {utm_zone}{hemi} (EPSG:{utm_epsg})"
             )
 
-        else:
-            # ----------------------------------------------------------------
-            # Already in a projected (metric) CRS — accept as-is.
-            # Reproject corners to WGS84 only for the Leaflet bbox.
-            # ----------------------------------------------------------------
-            ct = osr.CoordinateTransformation(src_srs, wgs84)
-            ul_geo = ct.TransformPoint(ulx, uly)
-            lr_geo = ct.TransformPoint(lrx, lry)
-            minlon = min(ul_geo[0], lr_geo[0])
-            maxlon = max(ul_geo[0], lr_geo[0])
-            minlat = min(ul_geo[1], lr_geo[1])
-            maxlat = max(ul_geo[1], lr_geo[1])
-
-            ds = None  # close
+        # else: already in a projected (metric) CRS — accept as-is.
 
         # Sanity-check the geographic bbox
         if not (-180 <= minlon <= 180 and -180 <= maxlon <= 180 and
@@ -512,7 +455,7 @@ def upload_geotiff():
             raise ValueError(f"reprojected bbox out of range: {minlon},{minlat},{maxlon},{maxlat}")
 
     except Exception as e:
-        geotiff_log.error(f"  GDAL validation FAILED: {e}")
+        geotiff_log.error(f"  GeoTIFF validation FAILED: {e}")
         try: os.remove(save_path)
         except OSError: pass
         return Response(json.dumps({"error": str(e)}), status=422, mimetype='application/json')
@@ -524,14 +467,9 @@ def upload_geotiff():
     # Compute the actual pixel resolution of the final (possibly reprojected) file
     geotiff_res_m = None
     try:
-        _ds_res = gdal.Open(save_path, gdal.GA_ReadOnly)
-        if _ds_res is not None:
-            _gt_res = _ds_res.GetGeoTransform()
-            _xres = abs(_gt_res[1])
-            _yres = abs(_gt_res[5])
-            geotiff_res_m = round((_xres + _yres) / 2, 2)
-            _ds_res = None
-            geotiff_log.info(f"  geotiff_res_m: {geotiff_res_m} m")
+        _xres, _yres = final_raster.cell_size
+        geotiff_res_m = round((_xres + _yres) / 2, 2)
+        geotiff_log.info(f"  geotiff_res_m: {geotiff_res_m} m")
     except Exception as _res_err:
         geotiff_log.warning(f"  could not compute pixel resolution: {_res_err}")
 
@@ -1121,13 +1059,12 @@ def export():
         elif imported_dem_path:
             # Local DEM with printres=-1 (use native cell size): pixel count comes
             # from the file itself, not from the GEE arc-sec resolution tables.
-            from osgeo import gdal as _gdal
-            _ds = _gdal.Open(imported_dem_path, _gdal.GA_ReadOnly)
-            if _ds:
-                tot_pix = int((_ds.RasterXSize * _ds.RasterYSize) / div_by)
-                _ds = None
+            try:
+                _tot_cells = GeoRaster.open(imported_dem_path)
+                tot_pix = int((_tot_cells.width * _tot_cells.height) / div_by)
+                _tot_cells = None
                 print("local DEM pixel count", tot_pix, ", max is", MAX_CELLS_PERMITED, file=sys.stderr)
-            else:
+            except RasterError:
                 tot_pix = 0  # can't determine, let it through
         else:
             # estimates the total number of cells from area and arc sec resolution of source

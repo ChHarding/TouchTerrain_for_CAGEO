@@ -6,7 +6,6 @@ dependencies:  # for geemap in a notebook, avoiding the model not found error
     - datapane
     - flask>=2.0.0
     - flask-caching
-    - gdal
     - geemap>=0.11.0
     - geopandas
     - imageio
@@ -38,6 +37,9 @@ dependencies:  # for geemap in a notebook, avoiding the model not found error
     - defusedxml>=0.6
     - six>=1.15.0
     - k3d>=2.14
+    - tifffile
+    - pyproj>=3.3
+    - shapely>=2.0
 
     # touchterrain will be installed via postBuild!
     
