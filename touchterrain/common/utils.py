@@ -248,7 +248,7 @@ def plot_DEM_histogram(npim, DEM_name, temp_folder):
     # set the colormap with 256 colors
     cmap_name = 'gist_earth' # gist_earth or terrain or nipy_spectral
     imgplot.set_clim(vmin=elevmin, vmax=elevmax) #
-    imgplot.set_cmap(mpl.cm.get_cmap(cmap_name, 256)) 
+    imgplot.set_cmap(plt.get_cmap(cmap_name, 256))
 
 
     # calculate ticks at good intervals
