@@ -27,6 +27,7 @@ setup(
         'defusedxml>=0.6', # safe minidom for parsing kml
         'six>=1.15.0', # earthengine apparently uses an old version of six ...
         'tifffile>=2023.1.1', # reading/writing geotiffs (replaced GDAL)
+        'imagecodecs>=2023.1.23', # tifffile needs it to read LZW, ZSTD, JPEG, predictor-compressed, etc. geotiffs
         'pyproj>=3.3', # projections/CRS (replaced GDAL/OSR)
         'shapely>=2.0', # clipping a raster with a polygon
         "imageio>=2.36.0",
